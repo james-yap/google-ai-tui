@@ -14,28 +14,11 @@ from prompt_toolkit.layout.margins import Margin
 from prompt_toolkit.layout.processors import BeforeInput
 from prompt_toolkit.lexers import Lexer
 from prompt_toolkit.output import ColorDepth
-from prompt_toolkit.styles import Style
 
+from .appearance import run_with_theme
 from .client import Conversation, Run, SearchError
 
-STYLE = Style.from_dict({
-    'page': 'bg:#eaeaf2 #232332',
-    'heading': '#193e83 bold',
-    'prompt': 'bg:#cce8e3 #104e49 bold',
-    'prompt-label': 'bg:#146566 #ffffff bold',
-    'strong': '#254884 bold',
-    'em': '#146566 italic',
-    'link': '#1358a6 underline',
-    'inline': 'bg:#dcdde9 #94295c',
-    'code': 'bg:#d6dce7 #24283d',
-    'keyword': '#80328c bold',
-    'literal': '#066453',
-    'function': '#214596',
-    'comment': '#505d71 italic',
-    'status': 'bg:#f0e2ba #3b3229',
-    'selected-text': 'bg:#9cbfff #122448 noreverse',
-})
-COLORS = ('#205ebb', '#b62c2c', '#a06300', '#167645')
+COLORS = ('class:blue', 'class:red', 'class:yellow', 'class:green')
 
 
 def fragments(runs: list[Run]) -> FormattedText:
@@ -261,7 +244,7 @@ async def view(query: str, chat: Conversation) -> int:
                     height=1, style='class:page')
     footer = Window(FormattedTextControl(status), height=1, style='class:status')
     layout = Layout(HSplit([body, ConditionalContainer(editor, filter=editing), footer]))
-    app = Application(layout=layout, full_screen=True, style=STYLE, color_depth=ColorDepth.TRUE_COLOR)
+    app = Application(layout=layout, full_screen=True, color_depth=ColorDepth.TRUE_COLOR)
 
     async def animate():
         for tick in count(1):
@@ -303,4 +286,4 @@ async def view(query: str, chat: Conversation) -> int:
             spinner.cancel()
 
     display(loading(query, 0, app.output.get_size().columns))
-    return await app.run_async(pre_run=lambda: app.create_background_task(fetch()))
+    return await run_with_theme(app, pre_run=lambda: app.create_background_task(fetch()))

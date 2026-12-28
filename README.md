@@ -27,6 +27,8 @@ google what is a DNS resolver | less
 
 `-o` opens the query in your default browser. Use quotes around shell punctuation, and `--` before a query that starts with a dash.
 
+The viewer matches your terminal’s light or dark background. If the terminal reports theme changes, the viewer updates while you read. Otherwise it checks at startup. When the terminal doesn’t report its colors, the viewer uses the macOS or GNOME appearance setting and defaults to light if neither is available.
+
 Press `i` while reading an answer to ask a follow-up. For example, after asking how to sort a Rust vector, type `What if one field needs to be descending?` and press `Enter`. The new reply appears below the previous answer. Scroll up to compare them.
 
 | Key | Action |
@@ -79,5 +81,5 @@ This is an unofficial client. Google can change the page or limit AI Mode by reg
 - `src/google_ai_tui/daemon.py` manages the browser, open conversations and idle shutdown.
 - `src/google_ai_tui/search.py` submits searches, follow-ups and verification requests.
 - `src/google_ai_tui/watch.js` watches for updates. `extract.js` reads text and formatting from each reply.
-- `src/google_ai_tui/viewer.py` draws the answer and handles keyboard input.
+- `src/google_ai_tui/viewer.py` draws the answer and handles keyboard input. `appearance.py` picks the colors.
 - `src/google_ai_tui/remote.py` and `verify.html` show the temporary verification window over Rex.

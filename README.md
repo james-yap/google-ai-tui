@@ -41,11 +41,26 @@ Press `i` while reading an answer to ask a follow-up. For example, after asking 
 | `y` / `Esc` | Copy the selection or cancel it |
 | `q` | Quit, including during a search |
 
+## Managing the browser
+
+On macOS and Linux, the first search starts a local background process that keeps WebKit ready. Run `google daemon start` ahead of time if you want the first search to use a warm browser too.
+
+```sh
+google daemon start
+google daemon status
+google daemon restart
+google daemon stop
+```
+
+`status` reports the process ID, open conversations and idle timeout without starting the browser. `stop` and `restart` end open conversations. The daemon stops automatically after 15 minutes without an open search. To search for a phrase starting with the word “daemon”, use `google -- daemon example`.
+
+For local development, run `uv tool install --force --editable .` from the checkout. Restart the daemon after changing browser or extraction code so it picks up the changes.
+
 ## How it works
 
 1. The command sends your query to Google Search in headless WebKit. It doesn't need an API key or access to your regular browser profile.
-2. The viewer keeps the page open and sends follow-ups through Google’s own question box. Quitting closes the browser. The next command starts a new conversation.
-3. The viewer highlights code locally without running it. With `--plain` or redirected input or output, the command prints one answer and exits.
+2. Each viewer gets its own page and browser context. Follow-ups go through Google’s question box on that page. Quitting closes that conversation. The daemon keeps a blank page ready for the next search and uses a Unix socket accessible only to your user.
+3. The viewer shows text as it arrives. You can scroll and select text during the reply. Once the reply finishes, press `i` to continue. With `--plain` or redirected input or output, the command prints the completed answer once and exits.
 
 ## When Google asks for verification
 
@@ -60,7 +75,9 @@ This is an unofficial client. Google can change the page or limit AI Mode by reg
 ## Files
 
 - `src/google_ai_tui/__init__.py` parses the command and selects the output mode.
-- `src/google_ai_tui/search.py` loads the search page and waits for a complete answer.
-- `src/google_ai_tui/extract.js` reads text and formatting from the reply.
+- `src/google_ai_tui/client.py` starts the daemon and exchanges messages over its socket.
+- `src/google_ai_tui/daemon.py` manages the browser, open conversations and idle shutdown.
+- `src/google_ai_tui/search.py` submits searches, follow-ups and verification requests.
+- `src/google_ai_tui/watch.js` watches for updates. `extract.js` reads text and formatting from each reply.
 - `src/google_ai_tui/viewer.py` draws the answer and handles keyboard input.
 - `src/google_ai_tui/remote.py` and `verify.html` show the temporary verification window over Rex.

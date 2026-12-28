@@ -1,7 +1,6 @@
 import asyncio
 from itertools import count
 
-import pyperclip
 from prompt_toolkit import Application
 from prompt_toolkit.buffer import Buffer
 from prompt_toolkit.document import Document
@@ -16,12 +15,8 @@ from prompt_toolkit.layout.processors import BeforeInput
 from prompt_toolkit.lexers import Lexer
 from prompt_toolkit.output import ColorDepth
 from prompt_toolkit.styles import Style
-from pygments import lex
-from pygments.lexers import get_lexer_by_name
-from pygments.token import Comment, Keyword, Name, Number, String
-from pygments.util import ClassNotFound
 
-from .search import Run, SearchError, conversation
+from .client import Conversation, Run, SearchError
 
 STYLE = Style.from_dict({
     'page': 'bg:#eaeaf2 #232332',
@@ -49,6 +44,11 @@ def fragments(runs: list[Run]) -> FormattedText:
         if not style.startswith('code:'):
             result.append(('class:' + style if style else '', text))
             continue
+        from pygments import lex
+        from pygments.lexers import get_lexer_by_name
+        from pygments.token import Comment, Keyword, Name, Number, String
+        from pygments.util import ClassNotFound
+
         language = style[5:]
         if language:
             result.append(('class:heading', language + '\n'))
@@ -93,7 +93,7 @@ def loading(query: str, tick: int, width: int) -> FormattedText:
     return FormattedText(title + band + [('', '\n\nSearching for ' + query)])
 
 
-async def view(query: str) -> int:
+async def view(query: str, chat: Conversation) -> int:
     buf = Buffer(read_only=True)
     lexer = AnswerLexer()
     keys = KeyBindings()
@@ -104,6 +104,7 @@ async def view(query: str) -> int:
     prompt_rows: set[int] = set()
     notice = ''
     pending = True
+    readable = False
     failed = False
 
     def display(content):
@@ -116,9 +117,8 @@ async def view(query: str) -> int:
         label = '     ' if wrap_count else ' You '
         return [('class:prompt-label', label), ('class:prompt', ' ')]
 
-    def append_turn(prompt, answer):
+    def begin_turn(prompt):
         content = FormattedText([('class:prompt', prompt), ('', '\n\n')])
-        content.extend(fragments(answer))
         previous = buf.text + '\n\n'
         lexer.lines.append([])
         prompt_rows.add(len(lexer.lines))
@@ -127,6 +127,24 @@ async def view(query: str) -> int:
                          bypass_readonly=True)
         body.vertical_scroll = buf.document.cursor_position_row
 
+    def renderer(prefix, row):
+        # Each snapshot replaces only this turn, never appending duplicate text.
+        def render(runs):
+            nonlocal readable
+            content = fragments(runs)
+            text = prefix + fragment_list_to_text(content)
+            lexer.lines[row:] = split_lines(content)
+            selection = buf.selection_state
+            if selection:
+                selection.original_cursor_position = min(selection.original_cursor_position, len(text))
+            cursor = min(buf.cursor_position, len(text)) if readable else 0
+            buf.set_document(Document(text, cursor), bypass_readonly=True)
+            # prompt_toolkit clears selection_state whenever the text changes.
+            buf.selection_state = selection
+            readable = True
+            app.invalidate()
+        return render
+
     def status():
         if editing():
             return ' Enter send  Esc cancel'
@@ -134,11 +152,12 @@ async def view(query: str) -> int:
         row = doc.cursor_position_row + 1
         pos = 'Top' if row == 1 else f'{row * 100 // doc.line_count}%'
         visual = buf.selection_state is not None
-        left = notice or ('-- VISUAL --' if visual else 'Google AI')
-        if pending:
-            right = 'q quit'
-        elif visual:
+        left = 'Streaming…' if pending and readable else 'Google AI'
+        left = notice or ('-- VISUAL --' if visual else left)
+        if visual:
             right = 'y copy  Esc cancel'
+        elif pending:
+            right = 'Space visual  q quit' if readable else 'q quit'
         elif failed:
             right = 'Space visual  q quit'
         else:
@@ -178,7 +197,7 @@ async def view(query: str) -> int:
             return
         cancel(event)
         pending = True
-        notice = 'Waiting for Google…'
+        notice = ''
         questions.put_nowait(text)
 
     @keys.add(' ')
@@ -189,7 +208,7 @@ async def view(query: str) -> int:
         notice = ''
         if buf.selection_state:
             buf.exit_selection()
-        elif not pending and event.data != '\x1b':
+        elif readable and event.data != '\x1b':
             buf.start_selection()
 
     @keys.add('y')
@@ -197,6 +216,8 @@ async def view(query: str) -> int:
         nonlocal notice
         if not buf.selection_state:
             return
+        import pyperclip
+
         start, end = buf.document.selection_range()
         if start == end:
             notice = 'Move to select text'
@@ -213,7 +234,7 @@ async def view(query: str) -> int:
         def move(event):
             nonlocal notice
             notice = ''
-            if not pending:
+            if readable:
                 action()
         for name in names:
             keys.add(name)(move)
@@ -251,24 +272,29 @@ async def view(query: str) -> int:
     async def fetch():
         nonlocal pending, notice, failed
         spinner = app.create_background_task(animate())
-        prompt = None
-        try:
-            async with conversation() as ask:
-                answer = await ask(query)
+        render = renderer('', 0)
+
+        def update(runs):
+            if not readable:
                 spinner.cancel()
-                display(fragments(answer))
-                while True:
-                    pending = False
-                    notice = ''
-                    app.invalidate()
-                    prompt = await questions.get()
-                    append_turn(prompt, await ask(prompt))
-        except SearchError as exc:
-            if prompt is None:
-                app.exit(exception=exc)
+            render(runs)
+
+        try:
+            while True:
+                update(await chat.answer(update))
+                pending = False
+                app.invalidate()
+                prompt = await questions.get()
+                begin_turn(prompt)
+                render = renderer(buf.text, len(lexer.lines) - 1)
+                app.invalidate()
+                await chat.submit(prompt)
+        except (SearchError, ConnectionError) as exc:
+            if not readable:
+                app.exit(exception=SearchError(str(exc)))
             else:
                 # Keep earlier replies readable even if Google ends the session.
-                append_turn(prompt, [('em', str(exc))])
+                render([('em', str(exc))])
                 pending = False
                 failed = True
                 notice = 'Search failed'

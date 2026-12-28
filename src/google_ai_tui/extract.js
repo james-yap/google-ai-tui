@@ -18,7 +18,9 @@ root => {
       return;
     }
     if (el.nodeType !== Node.ELEMENT_NODE) return;
-    if (el.matches('[data-xid="Gd7Hsc"], [data-xid="aim-aside-initial-corroboration-container"], button, [role="button"], [hidden], [aria-hidden="true"], script, style, svg, noscript, aside, nav, .iMqumd')) return;
+    if (el.matches('[data-xid="Gd7Hsc"], [data-xid="aim-aside-initial-corroboration-container"], button, [hidden], [aria-hidden="true"], script, style, svg, noscript, aside, nav, .iMqumd')) return;
+    // Google wraps inline entity names in underlined buttons.
+    if (el.matches('[role="button"]') && !el.closest('u')) return;
     if (getComputedStyle(el).display === 'none') return;
     if (el.matches('br')) return gap(1);
     if (el.matches('pre, .aiModeUiCodeBlock__Container')) {

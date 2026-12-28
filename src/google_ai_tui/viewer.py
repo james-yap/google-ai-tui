@@ -26,6 +26,8 @@ from .search import Run, SearchError, conversation
 STYLE = Style.from_dict({
     'page': 'bg:#eaeaf2 #232332',
     'heading': '#193e83 bold',
+    'prompt': 'bg:#cce8e3 #104e49 bold',
+    'prompt-label': 'bg:#146566 #ffffff bold',
     'strong': '#254884 bold',
     'em': '#146566 italic',
     'link': '#1358a6 underline',
@@ -99,6 +101,7 @@ async def view(query: str) -> int:
     question = Buffer(multiline=False)
     editing = has_focus(question)
     questions: asyncio.Queue[str] = asyncio.Queue()
+    prompt_rows: set[int] = set()
     notice = ''
     pending = True
     failed = False
@@ -107,11 +110,18 @@ async def view(query: str) -> int:
         lexer.lines = list(split_lines(content))
         buf.set_document(Document(fragment_list_to_text(content), 0), bypass_readonly=True)
 
+    def line_prefix(row, wrap_count):
+        if row not in prompt_rows or app.output.get_size().columns <= 8:
+            return []
+        label = '     ' if wrap_count else ' You '
+        return [('class:prompt-label', label), ('class:prompt', ' ')]
+
     def append_turn(prompt, answer):
-        content = FormattedText([('class:heading', prompt), ('', '\n\n')])
+        content = FormattedText([('class:prompt', prompt), ('', '\n\n')])
         content.extend(fragments(answer))
         previous = buf.text + '\n\n'
         lexer.lines.append([])
+        prompt_rows.add(len(lexer.lines))
         lexer.lines.extend(split_lines(content))
         buf.set_document(Document(previous + fragment_list_to_text(content), len(previous)),
                          bypass_readonly=True)
@@ -223,7 +233,8 @@ async def view(query: str) -> int:
     bind(['pageup', 'c-u'], lambda: buf.cursor_up(max(1, app.output.get_size().rows // 2)))
 
     body = Window(BufferControl(buffer=buf, lexer=lexer, key_bindings=keys),
-                  wrap_lines=True, ignore_content_height=True, left_margins=[Gutter()], style='class:page')
+                  wrap_lines=True, get_line_prefix=line_prefix, ignore_content_height=True,
+                  left_margins=[Gutter()], style='class:page')
     editor = Window(BufferControl(buffer=question, key_bindings=editor_keys,
                                   input_processors=[BeforeInput(' Ask: ', style='class:heading')]),
                     height=1, style='class:page')

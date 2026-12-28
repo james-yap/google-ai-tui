@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Google search verification</title>
+<style>
+  body { max-width: 1024px; margin: 0 auto; background: #f3f5f8; color: #232832; font: 16px/1.4 system-ui, sans-serif; }
+  header { display: flex; align-items: center; gap: 8px; padding: 12px; }
+  p { margin: 0 auto 0 0; }
+  button { color: inherit; background: white; border: 1px solid #a0aab9; border-radius: 5px; padding: 6px 12px; font: inherit; }
+  img { display: block; width: 100%; height: auto; cursor: pointer; }
+  [hidden] { display: none; }
+</style>
+<header>
+  <p role="status">Connecting to the search window…</p>
+  <button id="up">Up</button><button id="down">Down</button>
+</header>
+<img hidden width="1024" height="768" alt="Interactive Google search window">
+<script>
+  const image = document.querySelector('img');
+  const statusLine = document.querySelector('p');
+  const socket = new WebSocket(`ws://${location.host}${location.pathname}view`);
+  socket.onmessage = event => {
+    if (image.hidden) {
+      statusLine.textContent = 'Complete the Google check below. Don’t sign in.';
+      image.hidden = false;
+    }
+    URL.revokeObjectURL(image.src);
+    image.src = URL.createObjectURL(event.data);
+  };
+  image.onclick = event => {
+    const x = Math.floor(event.offsetX * image.naturalWidth / image.clientWidth);
+    const y = Math.floor(event.offsetY * image.naturalHeight / image.clientHeight);
+    socket.send(`click:${x}:${y}`);
+  };
+  for (const button of document.querySelectorAll('button')) {
+    button.onclick = () => socket.send(button.id);
+  }
+  socket.onclose = () => {
+    image.hidden = true;
+    URL.revokeObjectURL(image.src);
+    document.querySelectorAll('button').forEach(button => button.hidden = true);
+    statusLine.textContent = 'Window closed. Check your terminal for the result.';
+  };
+</script>
+</html>

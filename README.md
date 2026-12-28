@@ -27,8 +27,12 @@ google what is a DNS resolver | less
 
 `-o` opens the query in your default browser. Use quotes around shell punctuation, and `--` before a query that starts with a dash.
 
+Press `i` while reading an answer to ask a follow-up. For example, after asking how to sort a Rust vector, type `What if one field needs to be descending?` and press `Enter`. The new reply appears below the previous answer. Scroll up to compare them.
+
 | Key | Action |
 | --- | --- |
+| `i` | Start a follow-up question |
+| `Enter` / `Esc` | Send the question or discard the draft |
 | `h` `j` `k` `l` or arrows | Move left, down, up, right |
 | `g` / `G` | Jump to the start or end |
 | `0` / `$` | Jump to the start or end of a line |
@@ -40,8 +44,8 @@ google what is a DNS resolver | less
 ## How it works
 
 1. The command sends your query to Google Search in headless WebKit. It doesn't need an API key or access to your regular browser profile.
-2. Once Google finishes the reply, the command reads the answer from the page and closes the browser. It doesn't execute code from answers.
-3. The viewer highlights code locally. With redirected input or output, the command writes plain text without opening the viewer.
+2. The viewer keeps the page open and sends follow-ups through Google’s own question box. Quitting closes the browser. The next command starts a new conversation.
+3. The viewer highlights code locally without running it. With `--plain` or redirected input or output, the command prints one answer and exits.
 
 ## When Google asks for verification
 

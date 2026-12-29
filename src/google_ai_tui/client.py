@@ -98,15 +98,21 @@ class Conversation:
 
 
 async def search(query, *, interactive=False):
-    async with connection() as streams:
-        chat = Conversation(*streams)
-        await chat.submit(query, stream=interactive)
-        if interactive:
-            # Overlap viewer imports and terminal setup with the first navigation.
-            from .viewer import view
+   # Each connection owns one conversation tab, including any follow-ups.
+   while True:
+       async with connection() as streams:
+           chat = Conversation(*streams)
+           await chat.submit(query, stream=interactive)
+           if not interactive:
+               return await chat.answer()
 
-            return await view(query, chat)
-        return await chat.answer()
+           # Overlap viewer imports and terminal setup with the first navigation.
+           from .viewer import view
+
+           result = await view(query, chat)
+           if isinstance(result, int):
+               return result
+           query = result
 
 
 async def manage(action, *, only_if_idle=False):

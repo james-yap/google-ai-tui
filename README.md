@@ -33,6 +33,8 @@ Tables wrap within each column and reflow when you resize the terminal. If the c
 
 Press `i` while reading an answer to ask a follow-up. For example, after asking how to sort a Rust vector, type `What if one field needs to be descending?` and press `Enter`. The new reply appears below the previous answer. Scroll up to compare them.
 
+Press `n` to ask a question without the current chat’s context. `Enter` replaces the current chat with a new one. `Esc` keeps the current chat.
+
 The viewer starts in pager mode. Scroll without a cursor, then press `v` to start selecting at the top of the visible text.
 
 | Key | Action |
@@ -46,6 +48,7 @@ The viewer starts in pager mode. Scroll without a cursor, then press `v` to star
 | `0` / `$` | In visual mode, move to the start or end of a line |
 | `y` / `Esc` | Copy the selection or cancel it and return to pager mode |
 | `i` | Start a follow-up question |
+| `n` | Start a new chat, even during a search |
 | `Enter` / `Esc` | Send the question or discard the draft |
 | `q` | Quit, including during a search |
 

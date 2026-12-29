@@ -31,6 +31,7 @@ _KEYBINDS = """Keybindings
   g / G              Top / bottom
   v                  Start visual selection
   i                  Ask a follow-up (Enter send, Esc cancel)
+  n                  Start a new chat (Enter send, Esc cancel)
   ?                  Toggle this help
   q                  Quit
 
@@ -171,7 +172,8 @@ def loading(query: str, tick: int, width: int) -> FormattedText:
     return FormattedText(title + band + [('', '\n\nSearching for ' + query)])
 
 
-async def view(query: str, chat: Conversation) -> int:
+async def view(query: str, chat: Conversation) -> int | str:
+    """Return an exit code or the first query for a new conversation."""
     buf = Buffer(read_only=True)
     lexer = AnswerLexer()
     keys = KeyBindings()
@@ -181,6 +183,7 @@ async def view(query: str, chat: Conversation) -> int:
     helping = has_focus(help_buffer)
     question = Buffer(multiline=False)
     editing = has_focus(question)
+    new_chat = False
     questions: asyncio.Queue[str] = asyncio.Queue()
     prompt_rows: set[int] = set()
     history = FormattedText()
@@ -281,6 +284,7 @@ async def view(query: str, chat: Conversation) -> int:
             right = '? keybinds  q quit'
             if readable:
                 right = 'u/d scroll  v visual  ' + right
+            right = 'n new chat  ' + right
             if not pending and not failed:
                 right = 'i follow-up  ' + right
             top = body.vertical_scroll, body.vertical_scroll_2
@@ -315,10 +319,12 @@ async def view(query: str, chat: Conversation) -> int:
     def close_help(event):
         app.layout.focus(body)
 
+    @keys.add('n')
     @keys.add('i')
     def compose(event):
-        nonlocal notice
-        if not pending and not failed:
+        nonlocal notice, new_chat
+        new_chat = event.data == 'n'
+        if new_chat or not pending and not failed:
             notice = ''
             buf.exit_selection()
             app.layout.focus(editor)
@@ -333,6 +339,9 @@ async def view(query: str, chat: Conversation) -> int:
         nonlocal pending, notice
         text = ' '.join(question.text.splitlines()).strip()
         if not text:
+            return
+        if new_chat:
+            event.app.exit(result=text)
             return
         cancel(event)
         pending = True
@@ -412,8 +421,8 @@ async def view(query: str, chat: Conversation) -> int:
     help_window = _Pager(BufferControl(buffer=help_buffer, key_bindings=help_keys),
                          always_hide_cursor=True, wrap_lines=True, ignore_content_height=True,
                          left_margins=[Gutter()], style='class:page')
-    editor = Window(BufferControl(buffer=question, key_bindings=editor_keys,
-                                  input_processors=[BeforeInput(' Ask: ', style='class:heading')]),
+    prompt = BeforeInput(lambda: ' New chat: ' if new_chat else ' Ask: ', style='class:heading')
+    editor = Window(BufferControl(buffer=question, key_bindings=editor_keys, input_processors=[prompt]),
                     height=1, style='class:page')
     footer = Window(FormattedTextControl(status), height=1, style='class:status')
     layout = Layout(HSplit([ConditionalContainer(body, filter=~helping),

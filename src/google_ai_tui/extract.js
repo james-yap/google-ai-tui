@@ -5,8 +5,8 @@ root => {
   let breaks = 0;
   const gap = n => { breaks = Math.max(breaks, n); };
   function emit(style, text) {
-    if (!text) return;
-    if (breaks && runs.length) runs.push(['', '\n'.repeat(breaks)]);
+    if (!text && style !== 'table') return;
+    if (breaks && runs.length && runs.at(-1)[0] !== 'cell') runs.push(['', '\n'.repeat(breaks)]);
     breaks = 0;
     runs.push([style, text]);
   }
@@ -35,7 +35,33 @@ root => {
       emit('inline', el.querySelector('annotation')?.textContent || el.textContent);
       return;
     }
-    const block = el.matches('p, ul, ol, table, blockquote, [role="heading"], h1,h2,h3,h4,h5,h6') ||
+    // Structural runs keep their plain-text separators for non-interactive clients.
+    if (el.matches('table')) {
+      gap(2);
+      if (el.caption) visit(el.caption, style);
+      gap(2);
+      emit('table', '');
+      for (const child of el.children) {
+        if (child.matches('thead, tbody, tfoot, tr')) visit(child, style);
+      }
+      runs.push(['end-table', '']);
+      gap(2);
+      return;
+    }
+    if (el.matches('thead, tbody, tfoot, tr')) {
+      if (el.matches('tr')) runs.push(['row', runs.at(-1)[0] === 'table' ? '' : '\n']);
+      for (const child of el.children) visit(child, style);
+      return;
+    }
+    if (el.matches('th, td')) {
+      runs.push(['cell', runs.at(-1)[0] === 'row' ? '' : '  |  ']);
+      breaks = 1;
+      if (el.matches('th')) style = 'strong';
+      for (const node of el.childNodes) visit(node, style);
+      breaks = 0;
+      return;
+    }
+    const block = el.matches('p, ul, ol, blockquote, [role="heading"], h1,h2,h3,h4,h5,h6') ||
       (el.matches('div') && getComputedStyle(el).display === 'block' && !el.closest('li, td, th, a'));
     if (block) gap(2);
     if (el.matches('li')) {
@@ -51,10 +77,8 @@ root => {
         emit('strong', '• ');
       }
     }
-    if (el.matches('tr')) gap(1);
-    if (el.matches('th,td') && el.previousElementSibling) emit('', '  |  ');
     if (el.matches('[role="heading"],h1,h2,h3,h4,h5,h6')) style = 'heading';
-    else if (el.matches('strong,b,th')) style = 'strong';
+    else if (el.matches('strong,b')) style = 'strong';
     else if (el.matches('em,i')) style = 'em';
     else if (el.matches('a')) style = 'link';
     else if (el.matches('code')) style = 'inline';

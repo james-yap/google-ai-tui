@@ -17,6 +17,7 @@ from prompt_toolkit.output import ColorDepth
 
 from .appearance import run_with_theme
 from .client import Conversation, Run, SearchError
+from .tables import layout_tables
 
 COLORS = ('class:blue', 'class:red', 'class:yellow', 'class:green')
 
@@ -60,11 +61,13 @@ class AnswerLexer(Lexer):
 
 
 class Gutter(Margin):
+    width = 2
+
     def get_width(self, get_ui_content):
-        return 2
+        return self.width
 
     def create_margin(self, window_render_info, width, height):
-        return [('', '  \n' * height)]
+        return [('', (' ' * width + '\n') * height)]
 
 
 def loading(query: str, tick: int, width: int) -> FormattedText:
@@ -85,6 +88,12 @@ async def view(query: str, chat: Conversation) -> int:
     editing = has_focus(question)
     questions: asyncio.Queue[str] = asyncio.Queue()
     prompt_rows: set[int] = set()
+    history = FormattedText()
+    current = FormattedText()
+    prefix = ''
+    prompt_length = 0
+    row = 0
+    width = 0
     notice = ''
     pending = True
     readable = False
@@ -101,32 +110,65 @@ async def view(query: str, chat: Conversation) -> int:
         return [('class:prompt-label', label), ('class:prompt', ' ')]
 
     def begin_turn(prompt):
+        nonlocal prefix, prompt_length, row, current
         content = FormattedText([('class:prompt', prompt), ('', '\n\n')])
+        history.extend(current)
+        history.append(('', '\n\n'))
+        history.extend(content)
+        current = FormattedText()
         previous = buf.text + '\n\n'
         lexer.lines.append([])
         prompt_rows.add(len(lexer.lines))
         lexer.lines.extend(split_lines(content))
-        buf.set_document(Document(previous + fragment_list_to_text(content), len(previous)),
-                         bypass_readonly=True)
+        prefix = previous + fragment_list_to_text(content)
+        prompt_length = len(prefix) - len(previous)
+        row = len(lexer.lines) - 1
+        buf.set_document(Document(prefix, len(previous)), bypass_readonly=True)
         body.vertical_scroll = buf.document.cursor_position_row
 
-    def renderer(prefix, row):
-        # Each snapshot replaces only this turn, never appending duplicate text.
-        def render(runs):
-            nonlocal readable
-            content = fragments(runs)
-            text = prefix + fragment_list_to_text(content)
-            lexer.lines[row:] = split_lines(content)
-            selection = buf.selection_state
-            if selection:
-                selection.original_cursor_position = min(selection.original_cursor_position, len(text))
-            cursor = min(buf.cursor_position, len(text)) if readable else 0
-            buf.set_document(Document(text, cursor), bypass_readonly=True)
-            # prompt_toolkit clears selection_state whenever the text changes.
-            buf.selection_state = selection
-            readable = True
-            app.invalidate()
-        return render
+    def render(content, old_prefix=None):
+        text = prefix + fragment_list_to_text(content)
+        lexer.lines[row:] = split_lines(content)
+
+        def position(offset):
+            if old_prefix is not None:
+                # The prompt moves with its answer when earlier tables reflow.
+                if offset == len(buf.text):
+                    return len(text)
+                if offset >= old_prefix - prompt_length:
+                    offset += len(prefix) - old_prefix
+            return min(offset, len(text))
+
+        selection = buf.selection_state
+        if selection:
+            selection.original_cursor_position = position(selection.original_cursor_position)
+        cursor = position(buf.cursor_position) if readable else 0
+        buf.set_document(Document(text, cursor), bypass_readonly=True)
+        # prompt_toolkit clears selection_state whenever the text changes.
+        buf.selection_state = selection
+
+    def resize(app):
+        nonlocal width, prefix, row
+        # Leave room for the gutter and BufferControl's end-of-line cursor.
+        columns = max(1, app.output.get_size().columns - Gutter.width - 1)
+        if columns == width:
+            return
+        width = columns
+        if not readable:
+            return
+        past = layout_tables(history, width)
+        active = layout_tables(current, width)
+        if past is history and active is current:
+            return
+        old_prefix = len(prefix)
+        if past is not history:
+            prefix = fragment_list_to_text(past)
+            lexer.lines = list(split_lines(past))
+            row = len(lexer.lines) - 1
+            prompt_rows.clear()
+            prompt_rows.update(i for i, line in enumerate(lexer.lines)
+                               if any(style == 'class:prompt' for style, _ in line))
+        render(active, old_prefix)
 
     def status():
         if editing():
@@ -244,7 +286,8 @@ async def view(query: str, chat: Conversation) -> int:
                     height=1, style='class:page')
     footer = Window(FormattedTextControl(status), height=1, style='class:status')
     layout = Layout(HSplit([body, ConditionalContainer(editor, filter=editing), footer]))
-    app = Application(layout=layout, full_screen=True, color_depth=ColorDepth.TRUE_COLOR)
+    app = Application(layout=layout, full_screen=True, color_depth=ColorDepth.TRUE_COLOR,
+                      before_render=resize)
 
     async def animate():
         for tick in count(1):
@@ -255,12 +298,15 @@ async def view(query: str, chat: Conversation) -> int:
     async def fetch():
         nonlocal pending, notice, failed
         spinner = app.create_background_task(animate())
-        render = renderer('', 0)
 
         def update(runs):
+            nonlocal readable, current
             if not readable:
                 spinner.cancel()
-            render(runs)
+            current = fragments(runs)
+            render(layout_tables(current, width))
+            readable = True
+            app.invalidate()
 
         try:
             while True:
@@ -269,7 +315,6 @@ async def view(query: str, chat: Conversation) -> int:
                 app.invalidate()
                 prompt = await questions.get()
                 begin_turn(prompt)
-                render = renderer(buf.text, len(lexer.lines) - 1)
                 app.invalidate()
                 await chat.submit(prompt)
         except (SearchError, ConnectionError) as exc:
@@ -277,7 +322,7 @@ async def view(query: str, chat: Conversation) -> int:
                 app.exit(exception=SearchError(str(exc)))
             else:
                 # Keep earlier replies readable even if Google ends the session.
-                render([('em', str(exc))])
+                update([('em', str(exc))])
                 pending = False
                 failed = True
                 notice = 'Search failed'

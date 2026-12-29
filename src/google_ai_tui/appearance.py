@@ -11,6 +11,7 @@ from prompt_toolkit.styles import Style
 LIGHT = Style.from_dict({
     'page': 'bg:#eaeaf2 #232332',
     'heading': '#193e83 bold',
+    'table-border': '#83869e',
     'prompt': 'bg:#cce8e3 #104e49 bold',
     'prompt-label': 'bg:#146566 #ffffff bold',
     'strong': '#254884 bold',
@@ -29,6 +30,7 @@ LIGHT = Style.from_dict({
 DARK = Style.from_dict({
     'page': 'bg:#181b23 #e2e5ee',
     'heading': '#a9c7ff bold',
+    'table-border': '#69758e',
     'prompt': 'bg:#193c3d #b8ece5 bold',
     'prompt-label': 'bg:#86d7cc #102e2c bold',
     'strong': '#bed4ff bold',

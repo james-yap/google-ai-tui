@@ -9,16 +9,9 @@ from contextlib import AsyncExitStack, suppress
 from playwright.async_api import Error
 
 from .client import SOCKET, SearchError
-from .search import SESSION, ask, browser_session, new_page
+from .search import ask, browser_session
 
 IDLE_SECONDS = 15 * 60
-
-
-def session_version():
-    try:
-        return SESSION.stat().st_mtime_ns
-    except FileNotFoundError:
-        return None
 
 
 class Daemon:
@@ -37,25 +30,16 @@ class Daemon:
             self.idle = asyncio.get_running_loop().call_later(IDLE_SECONDS, self.stop.set)
 
     async def prepare(self, stack):
-        self.browser = await stack.enter_async_context(browser_session())
-        self.browser.on('disconnected', lambda _: self.stop.set())
-        self.replenish()
-        await asyncio.shield(self.spare)
-
-    def replenish(self):
-        self.version = session_version()
-        self.spare = asyncio.create_task(new_page(self.browser))
+        self.context = await stack.enter_async_context(browser_session())
+        self.context.on('close', lambda _: self.stop.set())
+        if not self.context.pages:
+            await self.context.new_page()
 
     async def take_page(self):
         # Claim before awaiting: two terminals must never share a conversation.
         spare = self.spare
-        fresh = self.version == session_version()
-        self.replenish()
-        page = await spare
-        if not fresh:
-            await page.close()
-            return await new_page(self.browser)
-        return page
+        self.spare = asyncio.create_task(self.context.new_page())
+        return await spare if spare else self.context.pages[0]
 
     async def queries(self, reader, writer, request):
         page = await self.take_page()
@@ -91,10 +75,14 @@ class Daemon:
                 return
             request = json.loads(line)
             if request.get('stop'):
+                if request.get('only_if_idle') and self.active:
+                    raise SearchError('Close open searches before running google --verify.')
                 self.stoppers.append(writer)
                 self.stop.set()
                 return
             await asyncio.shield(self.ready)
+            if self.stop.is_set():
+                return
             if request.get('status'):
                 send(writer, {'pid': os.getpid(), 'active': self.active, 'idle': IDLE_SECONDS})
             else:

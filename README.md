@@ -33,16 +33,20 @@ Tables wrap within each column and reflow when you resize the terminal. If the c
 
 Press `i` while reading an answer to ask a follow-up. For example, after asking how to sort a Rust vector, type `What if one field needs to be descending?` and press `Enter`. The new reply appears below the previous answer. Scroll up to compare them.
 
+The viewer starts in pager mode. Scroll without a cursor, then press `v` to start selecting at the top of the visible text.
+
 | Key | Action |
 | --- | --- |
+| `j` / `k` or `↓` / `↑` | Scroll down or up one screen row |
+| `u` / `d` or `Ctrl-U` / `Ctrl-D` | Scroll up or down half a page |
+| `g` / `G` | Jump to the start or end |
+| `?` | Show keybindings; press `?` or `Esc` to return |
+| `v` | Enter or leave visual mode |
+| `h` `j` `k` `l` or arrows | In visual mode, extend the selection left, down, up or right |
+| `0` / `$` | In visual mode, move to the start or end of a line |
+| `y` / `Esc` | Copy the selection or cancel it and return to pager mode |
 | `i` | Start a follow-up question |
 | `Enter` / `Esc` | Send the question or discard the draft |
-| `h` `j` `k` `l` or arrows | Move left, down, up, right |
-| `g` / `G` | Jump to the start or end |
-| `0` / `$` | Jump to the start or end of a line |
-| `Ctrl-U` / `Ctrl-D` | Move up or down half a page |
-| `Space` or `v` | Start a selection, then move to extend it |
-| `y` / `Esc` | Copy the selection or cancel it |
 | `q` | Quit, including during a search |
 
 ## Managing the browser
@@ -62,15 +66,17 @@ For local development, run `uv tool install --force --editable .` from the check
 
 ## How it works
 
-1. The command sends your query to Google Search in headless WebKit. It doesn't need an API key or access to your regular browser profile.
-2. Each viewer gets its own page and browser context. Follow-ups go through Google’s question box on that page. Quitting closes that conversation. The daemon keeps a blank page ready for the next search and uses a Unix socket accessible only to your user.
+1. The command sends your query to Google Search in headless WebKit. It uses a dedicated, persistent profile, not your regular browser profile. No API key is needed.
+2. Each viewer gets its own tab. Tabs share cookies and site storage, but follow-ups go through Google’s question box in that conversation’s tab. Quitting closes the tab. The daemon keeps a blank tab ready for the next search and uses a Unix socket accessible only to your user.
 3. The viewer shows text as it arrives. You can scroll and select text during the reply. Once the reply finishes, press `i` to continue. With `--plain` or redirected input or output, the command prints the completed answer once and exits.
 
 ## When Google asks for verification
 
-Run `google --verify` and complete the check in the separate WebKit window. Once an answer loads, the window closes. You can also pass a query to verify with, for example `google --verify 'Python pathlib'`. Verification saves cookies and local storage in `~/.local/share/google-ai-tui/session.json` (under `$XDG_DATA_HOME` if set). Keep that file private. Delete it to forget the session.
+Close open searches, run `google --verify` and complete the check in the separate WebKit window. Don't sign in. Once an answer loads, the window closes. You can also pass a query to verify with, for example `google --verify 'Python pathlib'`. Verification stops the idle daemon so it can use the same profile. The next search starts the daemon again.
 
-In a Rex terminal, `--verify` opens a private localhost link on the connected device. Rex forwards the link to the host. You can click and scroll in the verification window without a monitor on the host. Don't sign in or share the link. The viewer stops when the answer arrives, after five minutes, or when you press `Ctrl-C`.
+The dedicated profile at `~/.local/share/google-ai-tui/profile/` (under `$XDG_DATA_HOME` if set) keeps site data, including session cookies, between searches and clean restarts. On upgrade, the old `session.json` is imported once and removed. Keep the profile private. To forget the session, finish verification, run `google daemon stop` and delete the profile directory.
+
+In a Rex terminal, `--verify` opens a private localhost link on the connected device. Rex forwards the link to the host. You can click and scroll in the verification window without a monitor on the host. The viewer targets 15 frames per second and stops when the answer arrives, after five minutes, or when you press `Ctrl-C`. Don't share the link.
 
 `google -o` also opens on the connected device. Both actions need Remote Control in Rex Settings under General. If Rex refuses to open the verification link, forward the printed port manually and visit the private URL before it expires.
 

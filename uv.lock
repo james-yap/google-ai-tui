@@ -313,7 +313,7 @@ dependencies = [
 [package.metadata]
 requires-dist = [
     { name = "aiohttp", specifier = ">=3.11,<4" },
-    { name = "playwright", specifier = ">=1.50,<2" },
+    { name = "playwright", specifier = ">=1.59,<2" },
     { name = "prompt-toolkit", specifier = ">=3.0.50,<4" },
     { name = "pygments", specifier = ">=2.18,<3" },
     { name = "pyperclip", specifier = ">=1.9,<2" },

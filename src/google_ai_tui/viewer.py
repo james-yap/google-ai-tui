@@ -1,11 +1,12 @@
 import asyncio
+from bisect import bisect_right
 from itertools import count
 
 from prompt_toolkit import Application
 from prompt_toolkit.buffer import Buffer
 from prompt_toolkit.document import Document
-from prompt_toolkit.filters import has_focus
-from prompt_toolkit.formatted_text import FormattedText, fragment_list_to_text
+from prompt_toolkit.filters import Condition, has_focus
+from prompt_toolkit.formatted_text import FormattedText, fragment_list_to_text, fragment_list_width
 from prompt_toolkit.formatted_text.utils import split_lines
 from prompt_toolkit.key_binding import KeyBindings
 from prompt_toolkit.layout import BufferControl, ConditionalContainer, HSplit, Layout, Window
@@ -14,12 +15,31 @@ from prompt_toolkit.layout.margins import Margin
 from prompt_toolkit.layout.processors import BeforeInput
 from prompt_toolkit.lexers import Lexer
 from prompt_toolkit.output import ColorDepth
+from prompt_toolkit.utils import get_cwidth
 
 from .appearance import run_with_theme
 from .client import Conversation, Run, SearchError
 from .tables import layout_tables
 
 COLORS = ('class:blue', 'class:red', 'class:yellow', 'class:green')
+
+_KEYBINDS = """Keybindings
+
+  j / k, ↓ / ↑       Scroll down / up one row
+  d/u, Ctrl-D/Ctrl-U Down / up half a page
+  PgDn / PgUp        Down / up half a page
+  g / G              Top / bottom
+  v                  Start visual selection
+  i                  Ask a follow-up (Enter send, Esc cancel)
+  ?                  Toggle this help
+  q                  Quit
+
+Visual mode
+
+  h j k l, arrows    Move and extend selection
+  0 / $              Start / end of line
+  y                  Copy selection
+  v / Esc            Cancel selection"""
 
 
 def fragments(runs: list[Run]) -> FormattedText:
@@ -70,6 +90,78 @@ class Gutter(Margin):
         return [('', (' ' * width + '\n') * height)]
 
 
+class _Pager(Window):
+    """Scroll by screen rows, including partway through a wrapped paragraph."""
+
+    bottom = (0, 0)
+
+    def _starts(self, line):
+        """Character offsets of screen rows, including BufferControl's trailing space."""
+        text = self.content.buffer.document.lines[line]
+        width = self._page_width
+        if self.get_line_prefix:
+            width -= fragment_list_width(self.get_line_prefix(line, 0))
+        if len(text) * 2 < width:
+            return (0,)
+        if text.isascii() and text.isprintable():
+            return range(0, len(text) + 1, width)
+
+        starts = [0]
+        col = 0
+        for i, char in enumerate(text):
+            size = get_cwidth(char)
+            if col + size > width:
+                starts.append(i)
+                col = 0
+            col += size
+        if col == width:
+            starts.append(len(text))
+        return starts
+
+    def _offset(self, line, wrap):
+        if wrap < 0:
+            while wrap < 0 and line:
+                line -= 1
+                wrap += len(self._starts(line))
+            return line, max(0, wrap)
+        last = self.content.buffer.document.line_count - 1
+        while line < last and wrap > 0:
+            rows = len(self._starts(line))
+            if wrap < rows:
+                break
+            wrap -= rows
+            line += 1
+        return line, wrap
+
+    def _scroll_when_linewrapping(self, ui_content, width, height):
+        # Window normally scrolls to keep the entire cursor line in view.
+        # In pager mode the viewport is independent of the buffer cursor.
+        self._page_width = max(1, width)
+        self.bottom = self._offset(ui_content.line_count, -height)
+        line, wrap = min((self.vertical_scroll, self.vertical_scroll_2), self.bottom)
+        if wrap:
+            wrap = min(wrap, len(self._starts(line)) - 1)
+        top = line, wrap
+        if self.content.buffer.selection_state:
+            cursor = ui_content.cursor_position
+            wrap = bisect_right(self._starts(cursor.y), cursor.x) - 1
+            first = self._offset(cursor.y, wrap + 1 - height)
+            top = max(first, min(top, (cursor.y, wrap)))
+        self.jump(top)
+
+    def jump(self, top):
+        self.vertical_scroll, self.vertical_scroll_2 = top
+
+    def scroll(self, rows):
+        top = self._offset(self.vertical_scroll, self.vertical_scroll_2 + rows)
+        self.jump(min(top, self.bottom))
+
+    def selection_start(self):
+        line = self.vertical_scroll
+        col = self._starts(line)[self.vertical_scroll_2]
+        return self.content.buffer.document.translate_row_col_to_index(line, col)
+
+
 def loading(query: str, tick: int, width: int) -> FormattedText:
     title = [(COLORS[i] + ' bold', c) for i, c in zip((0, 1, 2, 0, 3, 1), 'Google')]
     title.append(('class:heading', ' AI Search\n'))
@@ -84,6 +176,9 @@ async def view(query: str, chat: Conversation) -> int:
     lexer = AnswerLexer()
     keys = KeyBindings()
     editor_keys = KeyBindings()
+    help_keys = KeyBindings()
+    help_buffer = Buffer(document=Document(_KEYBINDS, 0), read_only=True)
+    helping = has_focus(help_buffer)
     question = Buffer(multiline=False)
     editing = has_focus(question)
     questions: asyncio.Queue[str] = asyncio.Queue()
@@ -124,7 +219,7 @@ async def view(query: str, chat: Conversation) -> int:
         prompt_length = len(prefix) - len(previous)
         row = len(lexer.lines) - 1
         buf.set_document(Document(prefix, len(previous)), bypass_readonly=True)
-        body.vertical_scroll = buf.document.cursor_position_row
+        body.jump((buf.document.cursor_position_row, 0))
 
     def render(content, old_prefix=None):
         text = prefix + fragment_list_to_text(content)
@@ -171,35 +266,54 @@ async def view(query: str, chat: Conversation) -> int:
         render(active, old_prefix)
 
     def status():
+        if helping():
+            return ' ? / Esc close  j/k scroll'
         if editing():
             return ' Enter send  Esc cancel'
         doc = buf.document
-        row = doc.cursor_position_row + 1
-        pos = 'Top' if row == 1 else f'{row * 100 // doc.line_count}%'
         visual = buf.selection_state is not None
         left = 'Streaming…' if pending and readable else 'Google AI'
         left = notice or ('-- VISUAL --' if visual else left)
         if visual:
-            right = 'y copy  Esc cancel'
-        elif pending:
-            right = 'Space visual  q quit' if readable else 'q quit'
-        elif failed:
-            right = 'Space visual  q quit'
+            right = 'y copy  Esc cancel  ? keybinds'
+            details = f' · {doc.cursor_position_row + 1}:{doc.cursor_position_col + 1}'
         else:
-            right = 'i follow-up  Space visual  q quit'
+            right = '? keybinds  q quit'
+            if readable:
+                right = 'u/d scroll  v visual  ' + right
+            if not pending and not failed:
+                right = 'i follow-up  ' + right
+            top = body.vertical_scroll, body.vertical_scroll_2
+            if top == (0, 0):
+                details = ' · Top'
+            elif top == body.bottom:
+                details = ' · Bottom'
+            else:
+                details = f' · Line {top[0] + 1}'
         width = app.output.get_size().columns - 2
-        details = f' · {row}:{doc.cursor_position_col + 1}  {pos}'
         if not pending and len(left + details + right) + 2 <= width:
             left += details
         if len(left + right) + 1 > width:
-            right = 'y copy' if visual else 'q quit' if pending or failed else 'i ask  q quit'
+            right = 'y copy  ? help' if visual else '? help  q quit'
         return ' ' + left.ljust(max(0, width - len(right))) + right
 
     @keys.add('q')
     @keys.add('c-c')
     @editor_keys.add('c-c')
+    @help_keys.add('c-c')
     def quit_viewer(event):
         event.app.exit(result=130 if event.data == '\x03' else int(failed))
+
+    @keys.add('?')
+    def show_help(event):
+        help_window.jump((0, 0))
+        app.layout.focus(help_window)
+
+    @help_keys.add('?')
+    @help_keys.add('q')
+    @help_keys.add('escape', eager=True)
+    def close_help(event):
+        app.layout.focus(body)
 
     @keys.add('i')
     def compose(event):
@@ -225,7 +339,6 @@ async def view(query: str, chat: Conversation) -> int:
         notice = ''
         questions.put_nowait(text)
 
-    @keys.add(' ')
     @keys.add('v')
     @keys.add('escape', eager=True)
     def select(event):
@@ -234,6 +347,7 @@ async def view(query: str, chat: Conversation) -> int:
         if buf.selection_state:
             buf.exit_selection()
         elif readable and event.data != '\x1b':
+            buf.cursor_position = body.selection_start()
             buf.start_selection()
 
     @keys.add('y')
@@ -255,37 +369,56 @@ async def view(query: str, chat: Conversation) -> int:
             buf.exit_selection()
             notice = 'Copied'
 
-    def bind(names, action):
+    def bind(names, extend, page=None):
         def move(event):
             nonlocal notice
+            if helping():
+                if help_window.render_info:
+                    page(help_window)
+                return
             notice = ''
-            if readable:
-                action()
+            if readable and buf.selection_state:
+                extend()
+            elif readable and page:
+                page(body)
         for name in names:
             keys.add(name)(move)
+            if page:
+                help_keys.add(name)(move)
 
     def jump(position):
         buf.cursor_position = position
 
+    def half_page(window):
+        return max(1, window.render_info.window_height // 2)
+
     bind(['h', 'left'], buf.cursor_left)
     bind(['l', 'right'], buf.cursor_right)
-    bind(['j', 'down'], buf.cursor_down)
-    bind(['k', 'up'], buf.cursor_up)
-    bind(['g'], lambda: jump(0))
-    bind(['G'], lambda: jump(len(buf.text)))
+    bind(['j', 'down'], buf.cursor_down, lambda w: w.scroll(1))
+    bind(['k', 'up'], buf.cursor_up, lambda w: w.scroll(-1))
+    bind(['g'], lambda: jump(0), lambda w: w.jump((0, 0)))
+    bind(['G'], lambda: jump(len(buf.text)), lambda w: w.jump(w.bottom))
     bind(['0', 'home'], lambda: jump(buf.cursor_position + buf.document.get_start_of_line_position()))
     bind(['$', 'end'], lambda: jump(buf.cursor_position + buf.document.get_end_of_line_position()))
-    bind(['pagedown', 'c-d'], lambda: buf.cursor_down(max(1, app.output.get_size().rows // 2)))
-    bind(['pageup', 'c-u'], lambda: buf.cursor_up(max(1, app.output.get_size().rows // 2)))
+    bind(['d', 'pagedown', 'c-d'], lambda: buf.cursor_down(half_page(body)),
+         lambda w: w.scroll(half_page(w)))
+    bind(['u', 'pageup', 'c-u'], lambda: buf.cursor_up(half_page(body)),
+         lambda w: w.scroll(-half_page(w)))
 
-    body = Window(BufferControl(buffer=buf, lexer=lexer, key_bindings=keys),
+    body = _Pager(BufferControl(buffer=buf, lexer=lexer, key_bindings=keys),
                   wrap_lines=True, get_line_prefix=line_prefix, ignore_content_height=True,
+                  always_hide_cursor=Condition(lambda: buf.selection_state is None),
                   left_margins=[Gutter()], style='class:page')
+    help_window = _Pager(BufferControl(buffer=help_buffer, key_bindings=help_keys),
+                         always_hide_cursor=True, wrap_lines=True, ignore_content_height=True,
+                         left_margins=[Gutter()], style='class:page')
     editor = Window(BufferControl(buffer=question, key_bindings=editor_keys,
                                   input_processors=[BeforeInput(' Ask: ', style='class:heading')]),
                     height=1, style='class:page')
     footer = Window(FormattedTextControl(status), height=1, style='class:status')
-    layout = Layout(HSplit([body, ConditionalContainer(editor, filter=editing), footer]))
+    layout = Layout(HSplit([ConditionalContainer(body, filter=~helping),
+                            ConditionalContainer(help_window, filter=helping),
+                            ConditionalContainer(editor, filter=editing), footer]), focused_element=body)
     app = Application(layout=layout, full_screen=True, color_depth=ColorDepth.TRUE_COLOR,
                       before_render=resize)
 

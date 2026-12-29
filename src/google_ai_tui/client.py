@@ -109,7 +109,7 @@ async def search(query, *, interactive=False):
         return await chat.answer()
 
 
-async def manage(action):
+async def manage(action, *, only_if_idle=False):
     if action == 'restart':
         await manage('stop')
         action = 'start'
@@ -117,7 +117,8 @@ async def manage(action):
         if streams is None:
             return 'Daemon stopped.'
         reader, writer = streams
-        writer.write(b'{"stop":true}\n' if action == 'stop' else b'{"status":true}\n')
+        request = {'stop': True, 'only_if_idle': only_if_idle} if action == 'stop' else {'status': True}
+        writer.write(json.dumps(request).encode() + b'\n')
         await writer.drain()
         try:
             async with asyncio.timeout(35):

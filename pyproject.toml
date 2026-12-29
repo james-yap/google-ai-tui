@@ -9,7 +9,7 @@ description = "Read Google AI Mode answers in a keyboard-driven terminal viewer.
 requires-python = ">=3.11"
 dependencies = [
     "aiohttp>=3.11,<4",
-    "playwright>=1.50,<2",
+    "playwright>=1.59,<2",
     "prompt-toolkit>=3.0.50,<4",
     "pygments>=2.18,<3",
     "pyperclip>=1.9,<2",

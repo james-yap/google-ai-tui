@@ -1,18 +1,19 @@
 import asyncio
+import json
 import os
 import re
 import shutil
 import sys
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, contextmanager
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from urllib.parse import urlencode, urlparse
 
-from playwright.async_api import Browser, Error, Page, TimeoutError as PlaywrightTimeout, async_playwright
+from playwright.async_api import Error, Page, TimeoutError as PlaywrightTimeout, async_playwright
 
-from .client import DATA, Run, SearchError
+from .client import DATA, Run, SearchError, manage
 
-SESSION = DATA / 'session.json'
+PROFILE = DATA / 'profile'
 EXTRACT = Path(__file__).with_name('extract.js').read_text(encoding='utf-8')
 WATCH = Path(__file__).with_name('watch.js').read_text(encoding='utf-8')
 OBSERVE = f'options => ({WATCH})(({EXTRACT}), options)'
@@ -28,14 +29,69 @@ def in_rex() -> bool:
     return bool(os.environ.get('REX_BLOCK') and shutil.which('rex'))
 
 
+@contextmanager
+def _profile_lock():
+    DATA.mkdir(mode=0o700, parents=True, exist_ok=True)
+    PROFILE.mkdir(mode=0o700, exist_ok=True)
+    # Verification and a cold daemon can race to open the same profile.
+    with (PROFILE / 'owner.lock').open('a') as lock:
+        if os.name == 'posix':
+            import fcntl
+
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError as exc:
+                raise SearchError('Browser profile in use. Finish verification or close open searches first.') from exc
+        if sys.platform == 'linux':
+            # Headless WPE uses storage/; the GTK verification window uses
+            # data/storage/ for the same origins' local storage and IndexedDB.
+            (PROFILE / 'storage').mkdir(mode=0o700, exist_ok=True)
+            gtk_storage = PROFILE / 'data' / 'storage'
+            if not gtk_storage.exists():
+                gtk_storage.parent.mkdir(mode=0o700, exist_ok=True)
+                gtk_storage.symlink_to('../storage', target_is_directory=True)
+        yield
+
+
+@asynccontextmanager
+async def _profile_state(context):
+    snapshot = DATA / 'session.json'
+    cookies = PROFILE / 'session-cookies.json'
+    if snapshot.exists():
+        await context.set_storage_state(snapshot)
+        snapshot.unlink()
+    elif cookies.exists():
+        await context.add_cookies(json.loads(cookies.read_text(encoding='utf-8')))
+        cookies.unlink()
+
+    try:
+        yield
+    finally:
+        if not context.is_closed():
+            # WebKit persists expiring cookies itself, but drops session cookies
+            # when switching between verification and the background browser.
+            session = [c for c in await context.cookies() if c['expires'] == -1]
+            if session:
+                with TemporaryDirectory(dir=PROFILE) as tmp:
+                    path = Path(tmp) / cookies.name
+                    path.write_text(json.dumps(session), encoding='utf-8')
+                    path.chmod(0o600)
+                    path.replace(cookies)
+
+
 @asynccontextmanager
 async def browser_session(*, headless=True):
     try:
-        async with async_playwright() as pw:
-            if not Path(pw.webkit.executable_path).exists():
-                raise SearchError('WebKit is missing. Run google --install-browser first.')
-            async with await pw.webkit.launch(headless=headless) as browser:
-                yield browser
+        with _profile_lock():
+            async with async_playwright() as pw:
+                if not Path(pw.webkit.executable_path).exists():
+                    raise SearchError('WebKit is missing. Run google --install-browser first.')
+                async with await pw.webkit.launch_persistent_context(
+                    PROFILE, headless=headless, locale='en-US', viewport={'width': 1024, 'height': 768},
+                ) as context, _profile_state(context):
+                    yield context
+    except json.JSONDecodeError as exc:
+        raise SearchError(f'Invalid browser session data: {exc}') from exc
     except PlaywrightTimeout as exc:
         raise SearchError('Google did not respond in time. Try -o in your browser.') from exc
     except OSError as exc:
@@ -44,17 +100,12 @@ async def browser_session(*, headless=True):
         raise SearchError(f'Search failed: {str(exc).splitlines()[0]}') from exc
 
 
-async def new_page(browser: Browser) -> Page:
-    return await browser.new_page(
-        locale='en-US', storage_state=SESSION if SESSION.exists() else None,
-        viewport={'width': 1024, 'height': 768},
-    )
-
-
 async def verify(query: str):
     remote = in_rex()
-    async with browser_session(headless=remote) as browser:
-        page = await new_page(browser)
+    if os.name == 'posix':
+        await manage('stop', only_if_idle=True)
+    async with browser_session(headless=remote) as context:
+        page = context.pages[0] if context.pages else await context.new_page()
         print('Complete any Google checks in the verification window. Do not sign in.', file=sys.stderr)
         await page.goto(search_url(query), wait_until='domcontentloaded')
         ready = '[data-subtree="aimc"] [data-xid="Gd7Hsc"]'
@@ -64,12 +115,7 @@ async def verify(query: str):
             await verify_in_rex(page, ready)
         else:
             await page.locator(ready).first.wait_for(state='attached', timeout=300000)
-        DATA.mkdir(mode=0o700, parents=True, exist_ok=True)
-        with TemporaryDirectory(dir=DATA) as tmp:
-            state = Path(tmp) / 'session.json'
-            await page.context.storage_state(path=state)
-            state.chmod(0o600)
-            state.replace(SESSION)
+        await page.close()
 
 
 async def ask(page: Page, query: str, update=None) -> list[Run]:

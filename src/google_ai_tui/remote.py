@@ -7,6 +7,8 @@ from urllib.parse import urlparse
 from aiohttp import WSMsgType, web
 from playwright.async_api import Page
 
+VERIFY_FPS = 15
+
 
 async def open_in_rex(url: str) -> bool:
     process = await asyncio.create_subprocess_exec('rex', 'open', url, stdout=asyncio.subprocess.DEVNULL)
@@ -34,7 +36,9 @@ async def verify_in_rex(page: Page, ready: str) -> None:
         active = socket
         try:
             await socket.prepare(request)
+            loop = asyncio.get_running_loop()
             while not finished and not socket.closed:
+                deadline = loop.time() + 1 / VERIFY_FPS
                 url = urlparse(page.url)
                 if url.scheme != 'https' or url.hostname not in {'www.google.com', 'consent.google.com'}:
                     await socket.close(message=b'Outside Google Search')
@@ -47,7 +51,8 @@ async def verify_in_rex(page: Page, ready: str) -> None:
                 except ConnectionResetError:
                     break  # The client closed its tab while the frame was being sent.
                 try:
-                    message = await socket.receive(timeout=0.4)
+                    # Include screenshot and network time in the frame budget.
+                    message = await socket.receive(timeout=max(0.001, deadline - loop.time()))
                 except asyncio.TimeoutError:
                     continue
                 if message.type != WSMsgType.TEXT:
